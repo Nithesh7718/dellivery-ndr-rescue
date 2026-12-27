@@ -21,8 +21,18 @@ function clientFor(key = process.env.TMS_API_KEY) {
   return key ? new TmsClient({ apiKey: key }) : null;
 }
 
+const CORS_HEADERS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, POST, PUT, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+};
+
 function send(res, status, body) {
-  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    ...CORS_HEADERS,
+  });
   res.end(JSON.stringify(body));
 }
 
@@ -106,6 +116,10 @@ async function deliver(conversation, text) {
 async function handleApi(req, res, url) {
   const path = url.pathname;
   const method = req.method || 'GET';
+  if (method === 'OPTIONS') {
+    res.writeHead(204, CORS_HEADERS);
+    return res.end();
+  }
   const evalRoute = path.startsWith('/api/eval/');
   if (evalRoute && !EVAL_ENABLED) return send(res, 404, { error: 'Not found' });
 

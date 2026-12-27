@@ -18,6 +18,7 @@ function expectedDate(dayOffset) {
 }
 
 async function runEval() {
+  const startedAt = performance.now();
   const raw = await readFile(DATASET_PATH, 'utf8');
   const rows = raw.trim().split('\n').map((line) => JSON.parse(line));
   const brandConfigs = new BrandConfigStore();
@@ -172,7 +173,11 @@ async function runEval() {
   for (const [lang, s] of [...byLang.entries()].sort()) {
     console.log(`  ${lang.padEnd(10)} ${s.pass}/${s.total} (${Math.round((s.pass / s.total) * 100)}%)`);
   }
-  console.log('\nUnit Economics:');
+  const elapsedMs = Number((performance.now() - startedAt).toFixed(2));
+  const avgMs = Number((elapsedMs / rows.length).toFixed(3));
+  console.log('\nUnit Economics & Performance:');
+  console.log(`  Total eval latency:      ${elapsedMs} ms (${avgMs} ms/conversation)`);
+  console.log(`  Token cost / request:    ₹0.00 (deterministic runtime; no third-party LLM)`);
   console.log(`  Rescued shipments:       ${rescuedCount}`);
   console.log(`  Total pilot cost:        ₹${totalCostInr}`);
   console.log(`  Cost / rescued shipment: ₹${costPerRescuedInr} (target <= ₹10.00)`);
