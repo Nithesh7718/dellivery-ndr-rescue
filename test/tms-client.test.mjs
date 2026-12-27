@@ -25,7 +25,7 @@ test('retries a lost write response with the same idempotency key and payload', 
   assert.match(seen[0].key, /^ndr-[a-f0-9]{64}$/);
 });
 
-test('walks all NDR pages until total_pages is reached', async () => {
+test('walks all NDR pages until total_pages or next_page=null is reached', async () => {
   const urls = [];
   const client = new TmsClient({
     apiKey: 'test-pagination-key',
@@ -34,8 +34,8 @@ test('walks all NDR pages until total_pages is reached', async () => {
       urls.push(String(url));
       const page = new URL(url).searchParams.get('page');
       return page === '1'
-        ? jsonResponse({ data: [{ awb: '1' }, { awb: '2' }], total_pages: 2 })
-        : jsonResponse({ data: [{ awb: '3' }], total_pages: 2 });
+        ? jsonResponse({ data: [{ awb: '1' }, { awb: '2' }], next_page: 2 })
+        : jsonResponse({ data: [{ awb: '3' }], next_page: null });
     },
   });
   const rows = await client.listNdr({ perPage: 2 });

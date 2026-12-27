@@ -15,14 +15,15 @@
           <div><strong>dellivery</strong><span>OPERATIONS</span></div>
         </div>
         <div class="sidebar-label">WORKSPACE</div>
-        <a class="nav-link active" href="#"><span class="nav-icon">▦</span> NDR Rescue <span class="nav-count" id="open-count">0</span></a>
+        <a class="nav-link active" href="#inbox" id="nav-inbox"><span class="nav-icon">▦</span> NDR Rescue <span class="nav-count" id="open-count">0</span></a>
         <a class="nav-link muted" href="#metrics"><span class="nav-icon">◷</span> Performance</a>
+        <button class="nav-link muted nav-button" id="brand-rules-btn" type="button"><span class="nav-icon">⚙</span> Brand Rules</button>
         <div class="sidebar-bottom">
           <div class="pilot-card">
             <div class="pilot-dot"></div>
-            <div><strong>Pilot environment</strong><span>Mock TMS connected</span></div>
+            <div><strong id="tms-mode-title">Pilot environment</strong><span id="tms-mode-sub">Checking TMS status…</span></div>
           </div>
-          <div class="profile"><div class="avatar">OP</div><div><strong>Ops team</strong><span>Dellivery</span></div><span class="profile-more">···</span></div>
+          <div class="profile"><div class="avatar">OP</div><div><strong>Gurugram NDR Desk</strong><span>Dellivery</span></div><span class="profile-more">···</span></div>
         </div>
       </aside>
 
@@ -30,7 +31,7 @@
         <header class="topbar">
           <div class="breadcrumb">Operations <span>/</span> <strong>NDR Rescue</strong></div>
           <div class="top-actions">
-            <span class="live-status"><i></i> Pilot live</span>
+            <span class="live-status"><i></i> <span id="live-pill-text">Pilot live</span></span>
             <button class="icon-button" aria-label="Notifications">♧<b></b></button>
             <div class="avatar small">OP</div>
           </div>
@@ -40,23 +41,25 @@
           <div>
             <div class="eyebrow">DELIVERY EXCEPTIONS</div>
             <h1>NDR Rescue</h1>
-            <p>Reach customers, resolve delivery issues, prevent returns.</p>
+            <p>Reach customers in EN/HI/Hinglish/TA, confirm structured outcomes, and write back to TMS.</p>
           </div>
           <div class="heading-actions">
-            <button id="sync-button" class="button secondary"><span>↻</span> Sync TMS</button>
-            <button id="refresh-button" class="button primary">Refresh list <span>↗</span></button>
+            <button id="pincode-check-btn" class="button secondary" type="button">Check Pincode</button>
+            <button id="sync-button" class="button secondary" type="button"><span>↻</span> Sync TMS</button>
+            <button id="refresh-button" class="button primary" type="button">Refresh list <span>↗</span></button>
           </div>
         </section>
 
-        <section id="metrics" class="metrics-grid">
-          <article class="metric-card"><div class="metric-title">Open NDRs <span class="metric-icon orange">!</span></div><div class="metric-value" id="metric-open">—</div><div class="metric-note">Awaiting customer response</div></article>
+        <section id="metrics" class="metrics-grid metrics-6">
+          <article class="metric-card"><div class="metric-title">Open NDRs <span class="metric-icon orange">!</span></div><div class="metric-value" id="metric-open">—</div><div class="metric-note">Awaiting resolution</div></article>
           <article class="metric-card"><div class="metric-title">Contacted <span class="metric-icon blue">↗</span></div><div class="metric-value" id="metric-contacted">—</div><div class="metric-note">Conversations started</div></article>
-          <article class="metric-card"><div class="metric-title">Resolved <span class="metric-icon green">✓</span></div><div class="metric-value" id="metric-resolved">—</div><div class="metric-note">Outcome written to TMS</div></article>
+          <article class="metric-card"><div class="metric-title">Resolved <span class="metric-icon green">✓</span></div><div class="metric-value" id="metric-resolved">—</div><div class="metric-note">Outcome recorded</div></article>
           <article class="metric-card highlight"><div class="metric-title">Rescued rate <span class="metric-icon white">✦</span></div><div class="metric-value" id="metric-rescued">—</div><div class="metric-note">Rescued / contacted</div></article>
-          <article class="metric-card"><div class="metric-title">Avg. time to resolve <span class="metric-icon violet">◷</span></div><div class="metric-value" id="metric-time">—</div><div class="metric-note">For completed conversations</div></article>
+          <article class="metric-card"><div class="metric-title">Median resolve <span class="metric-icon violet">◷</span></div><div class="metric-value" id="metric-time">—</div><div class="metric-note">Target &lt; 120m</div></article>
+          <article class="metric-card"><div class="metric-title">Cost / rescued <span class="metric-icon green">₹</span></div><div class="metric-value" id="metric-cost">—</div><div class="metric-note" id="metric-savings">Ceiling ₹10 · RTO ₹175</div></article>
         </section>
 
-        <section class="workspace">
+        <section id="inbox" class="workspace">
           <div class="inbox-panel">
             <div class="panel-heading">
               <div><h2>Delivery exceptions</h2><span id="list-count" class="subtle">Loading shipments…</span></div>
@@ -65,7 +68,15 @@
             <div class="filters">
               <label class="search-box"><span>⌕</span><input id="search" placeholder="Search AWB, brand, customer" autocomplete="off"></label>
               <select id="status-filter" aria-label="Filter by status"><option value="all">All statuses</option><option value="open">Open</option><option value="closed">Closed</option></select>
-              <select id="reason-filter" aria-label="Filter by reason"><option value="">All reasons</option><option>Customer unreachable</option><option>Wrong address</option><option>Not ordered</option><option>Customer refused</option></select>
+              <select id="reason-filter" aria-label="Filter by reason">
+                <option value="">All reasons</option>
+                <option value="Customer unreachable">Customer unreachable</option>
+                <option value="Address issue">Address issue</option>
+                <option value="COD not ready">COD not ready</option>
+                <option value="Customer refused">Customer refused</option>
+                <option value="Future delivery requested">Future delivery</option>
+              </select>
+              <select id="brand-filter" aria-label="Filter by brand"><option value="">All brands</option></select>
             </div>
             <div class="table-head"><span>SHIPMENT</span><span>ISSUE</span><span>STATUS</span><span></span></div>
             <div id="shipment-list" class="shipment-list" aria-live="polite"></div>
@@ -76,9 +87,21 @@
             <div class="empty-state"><div class="empty-illustration">↗</div><h3>Select a delivery exception</h3><p>View the conversation, shipment timeline and resolution actions.</p></div>
           </div>
         </section>
-        <footer class="page-footer"><span>DELLIVERY NDR RESCUE · PILOT</span><span>Customer data is handled securely</span></footer>
+        <footer class="page-footer"><span>DELLIVERY NDR RESCUE · PILOT</span><span>PII masked in logs · Opt-out enforced · No refund/discount promises</span></footer>
       </main>
     </div>
+
+    <dialog id="brand-modal" class="modal">
+      <div class="modal-head">
+        <div>
+          <h2>Per-Brand Agent Config</h2>
+          <span class="subtle">Configure tone, allowed actions, and supported languages per D2C brand.</span>
+        </div>
+        <button id="close-brand-modal" class="small-button" type="button">Close</button>
+      </div>
+      <div id="brand-list" class="brand-list"></div>
+    </dialog>
+
     <script type="module" src="/app.js"></script>
   </body>
 </html>

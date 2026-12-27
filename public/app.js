@@ -28,12 +28,29 @@ function time(value) {
   return new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).format(new Date(value));
 }
 
+async function loadHealthAndBrands() {
+  try {
+    const [health, brandData] = await Promise.all([api('/api/health'), api('/api/brands')]);
+    $('#tms-mode-title').textContent = health.tmsConnected ? 'Live TMS Sandbox' : 'Pilot Demo Mode';
+    $('#tms-mode-sub').textContent = health.tmsConnected ? 'TMS API connected' : 'Synthetic sample data';
+    $('#live-pill-text').textContent = health.tmsConnected ? 'TMS Live' : 'Demo Mode';
+    const currentBrand = $('#brand-filter').value;
+    const options = brandData.brands.map((b) => `<option value="${escapeText(b.brand)}">${escapeText(b.brand)}</option>`).join('');
+    $('#brand-filter').innerHTML = `<option value="">All brands</option>${options}`;
+    $('#brand-filter').value = currentBrand;
+  } catch {
+    // ignore transient startup check
+  }
+}
+
 async function loadShipments() {
   const params = new URLSearchParams();
   const status = $('#status-filter').value;
   const reason = $('#reason-filter').value;
+  const brand = $('#brand-filter').value;
   params.set('status', status);
   if (reason) params.set('reason', reason);
+  if (brand) params.set('brand', brand);
   const result = await api(`/api/ndr?${params}`);
   shipments = result.shipments;
   $('#open-count').textContent = shipments.filter((shipment) => shipment.status === 'open').length;
@@ -50,7 +67,7 @@ async function loadShipments() {
 function renderList() {
   const query = $('#search').value.trim().toLowerCase();
   const filtered = shipments.filter((shipment) =>
-    `${shipment.awb} ${shipment.customer_name || ''} ${shipment.brand || ''} ${shipment.reason || ''}`.toLowerCase().includes(query),
+    `${shipment.awb} ${shipment.customer_name || ''} ${shipment.brand || ''} ${shipment.reason || ''} ${shipment.reason_code || ''}`.toLowerCase().includes(query),
   );
   const entries = filtered.slice(0, shown);
   $('#list-count').textContent = `${filtered.length} delivery ${filtered.length === 1 ? 'exception' : 'exceptions'}`;
@@ -72,6 +89,8 @@ async function loadMetrics() {
   $('#metric-resolved').textContent = metrics.resolved;
   $('#metric-rescued').textContent = `${metrics.rescuedPercent}%`;
   $('#metric-time').textContent = metrics.timeToResolveMinutes == null ? '—' : `${metrics.timeToResolveMinutes}m`;
+  $('#metric-cost').textContent = `₹${Number(metrics.costPerRescuedInr || 0).toFixed(2)}`;
+  $('#metric-savings').textContent = `Saved ₹${Number(metrics.estimatedSavingsInr || 0).toLocaleString('en-IN')} · ≤₹10 target`;
 }
 
 async function selectShipment(awb) {
@@ -86,13 +105,16 @@ async function selectShipment(awb) {
 
 function renderDetail(shipment, conversation) {
   $('#detail-panel').classList.remove('empty-detail');
-  const events = [...(shipment.timeline || [])].reverse().slice(0, 5);
+  const events = [...(shipment.timeline || [])].reverse();
   const customer = shipment.customer_name || 'Customer';
   const status = conversation?.humanTakeover ? 'Human takeover' : conversation?.status || 'Not contacted';
   $('#detail-panel').innerHTML = `
     <div class="detail-head">
       <div class="detail-title"><div class="avatar">${escapeText(customer.split(' ').map((x) => x[0]).slice(0, 2).join(''))}</div><div><h2>${escapeText(customer)}</h2><p>${escapeText(shipment.awb)} · ${escapeText(status)}</p></div></div>
-      <div class="detail-actions">${conversation ? `<button class="small-button takeover" id="takeover-button">${conversation.humanTakeover ? 'Resume agent' : 'Take over'}</button>` : `<button class="small-button takeover" id="start-button">Start rescue chat</button>`}</div>
+      <div class="detail-actions">
+        ${conversation && conversation.status === 'active' && !conversation.voiceCallAttempted ? `<button class="small-button" id="voice-button" type="button">Voice fallback</button>` : ''}
+        ${conversation ? `<button class="small-button takeover" id="takeover-button" type="button">${conversation.humanTakeover ? 'Resume agent' : 'Take over'}</button>` : `<button class="small-button takeover" id="start-button" type="button">Start rescue chat</button>`}
+      </div>
     </div>
     <div class="shipment-summary">
       <div><div class="summary-label">Brand</div><div class="summary-value">${escapeText(shipment.brand || '—')}</div></div>
@@ -100,12 +122,13 @@ function renderDetail(shipment, conversation) {
       <div><div class="summary-label">COD value</div><div class="summary-value">${shipment.cod_amount ? `₹${Number(shipment.cod_amount).toLocaleString('en-IN')}` : '—'}</div></div>
     </div>
     <div class="conversation-label"><span>WHATSAPP-STYLE CONVERSATION</span><span class="language-pill">${escapeText(languageNames[conversation?.language || shipment.language] || 'English')}</span></div>
-    ${conversation?.humanTakeover ? '<div class="notice">You have taken over. Automated replies are paused.</div>' : ''}
+    ${conversation?.humanTakeover ? '<div class="notice">Human takeover active. Automated agent replies are paused.</div>' : ''}
     <div class="chat-messages" id="chat-messages">${conversation ? conversation.messages.map(messageHtml).join('') : '<div class="empty-list">Start a rescue chat to see customer messages here.</div>'}</div>
     ${conversation ? `<form class="chat-composer" id="chat-form"><input id="chat-input" placeholder="${conversation.humanTakeover ? 'Reply as support…' : 'Simulate customer reply…'}" autocomplete="off" ${conversation.status !== 'active' ? 'disabled' : ''}><button aria-label="Send message" ${conversation.status !== 'active' ? 'disabled' : ''}>➤</button></form>` : ''}
-    <div class="timeline"><div class="timeline-head"><span>SHIPMENT TIMELINE</span><span>${events.length} events</span></div><div class="timeline-list">${events.length ? events.map((event) => `<div class="timeline-item"><strong>${escapeText(prettyEvent(event.type))} · ${time(event.at)}</strong><span>${escapeText(event.text || event.reason || event.outcome || event.details?.reason || 'Shipment event')}</span></div>`).join('') : '<span class="subtle">No events recorded yet.</span>'}</div></div>`;
+    <div class="timeline"><div class="timeline-head"><span>SHIPMENT TIMELINE</span><span>${events.length} events</span></div><div class="timeline-list">${events.length ? events.map((event) => `<div class="timeline-item"><strong>${escapeText(prettyEvent(event.type))} · ${time(event.at)}</strong><span>${escapeText(event.text || event.detail || event.reason || event.outcome || event.details?.reason || 'Shipment event')}</span></div>`).join('') : '<span class="subtle">No events recorded yet.</span>'}</div></div>`;
   $('#start-button')?.addEventListener('click', startConversation);
   $('#takeover-button')?.addEventListener('click', toggleTakeover);
+  $('#voice-button')?.addEventListener('click', triggerVoiceFallback);
   $('#chat-form')?.addEventListener('submit', sendMessage);
   scrollChat();
 }
@@ -135,9 +158,12 @@ async function startConversation() {
 async function refreshConversation() {
   if (!activeConversation) return;
   try {
-    const conversation = await api(`/api/conversations/${activeConversation}`);
-    const shipment = shipments.find((item) => item.awb === selectedAwb);
-    renderDetail({ ...shipment, timeline: (await api(`/api/ndr?status=all`)).shipments.find((x) => x.awb === selectedAwb)?.timeline || [] }, conversation);
+    const [conversation, listData] = await Promise.all([
+      api(`/api/conversations/${activeConversation}`),
+      api('/api/ndr?status=all'),
+    ]);
+    const shipment = listData.shipments.find((x) => x.awb === selectedAwb) || shipments.find((item) => item.awb === selectedAwb);
+    if (shipment) renderDetail(shipment, conversation);
   } catch (error) { toast(error.message); }
 }
 
@@ -164,12 +190,63 @@ async function toggleTakeover() {
   } catch (error) { toast(error.message); }
 }
 
+async function triggerVoiceFallback() {
+  if (!activeConversation) return;
+  try {
+    await api(`/api/conversations/${activeConversation}/voice-call`, { method: 'POST', body: '{}' });
+    toast('Outbound IVR voice fallback triggered & handed to ops.');
+    await reload();
+  } catch (error) { toast(error.message); }
+}
+
+async function checkPincodePrompt() {
+  const pin = window.prompt('Enter 6-digit Indian pincode to check serviceability:', '560038');
+  if (!pin) return;
+  try {
+    const res = await api(`/api/pincodes/${encodeURIComponent(pin.trim())}`);
+    toast(res.serviceable ? `Pincode ${res.pincode} is serviceable.` : `Pincode ${res.pincode} is NOT serviceable.`);
+  } catch (error) { toast(error.message); }
+}
+
+async function openBrandModal() {
+  const data = await api('/api/brands');
+  $('#brand-list').innerHTML = data.brands.map((b) => `
+    <div class="brand-row" data-brand="${escapeText(b.brand)}">
+      <strong>${escapeText(b.brand)}</strong>
+      <select class="brand-tone">
+        ${['warm', 'concise', 'formal'].map((t) => `<option value="${t}" ${b.tone === t ? 'selected' : ''}>${t}</option>`).join('')}
+      </select>
+      <div class="brand-actions">
+        ${['reattempt', 'address', 'prepaid', 'rto'].map((act) => `<label><input type="checkbox" value="${act}" ${b.allowedActions.includes(act) ? 'checked' : ''}> ${act}</label>`).join('')}
+      </div>
+      <button class="small-button takeover save-brand" type="button">Save</button>
+    </div>
+  `).join('');
+  $('#brand-modal').showModal();
+}
+
+$('#brand-list')?.addEventListener('click', async (event) => {
+  const btn = event.target.closest('.save-brand');
+  if (!btn) return;
+  const row = btn.closest('.brand-row');
+  const brand = row.dataset.brand;
+  const tone = row.querySelector('.brand-tone').value;
+  const allowedActions = [...row.querySelectorAll('input[type="checkbox"]:checked')].map((el) => el.value);
+  try {
+    await api(`/api/brands/${encodeURIComponent(brand)}`, {
+      method: 'PUT',
+      body: JSON.stringify({ tone, allowedActions }),
+    });
+    toast(`Saved rules for ${brand}.`);
+  } catch (error) { toast(error.message); }
+});
+
 async function syncTms() {
   const button = $('#sync-button');
   button.disabled = true;
   try {
     const result = await api('/api/ndr/sync', { method: 'POST', body: '{}' });
-    toast(`Synced ${result.synced} NDR events.`);
+    toast(`Synced ${result.synced} NDR events from TMS.`);
     await reload();
   } catch (error) { toast(error.message); }
   finally { button.disabled = false; }
@@ -200,9 +277,13 @@ $('#shipment-list').addEventListener('click', (event) => {
 $('#search').addEventListener('input', renderList);
 $('#status-filter').addEventListener('change', () => { shown = 8; loadShipments().catch((error) => toast(error.message)); });
 $('#reason-filter').addEventListener('change', () => { shown = 8; loadShipments().catch((error) => toast(error.message)); });
+$('#brand-filter').addEventListener('change', () => { shown = 8; loadShipments().catch((error) => toast(error.message)); });
 $('#load-more').addEventListener('click', () => { shown += 8; renderList(); });
 $('#refresh-button').addEventListener('click', () => reload().catch((error) => toast(error.message)));
 $('#sync-button').addEventListener('click', syncTms);
-$('#more-button').addEventListener('click', () => toast('Use the filters to narrow this list.'));
+$('#pincode-check-btn').addEventListener('click', checkPincodePrompt);
+$('#brand-rules-btn').addEventListener('click', () => openBrandModal().catch((error) => toast(error.message)));
+$('#close-brand-modal').addEventListener('click', () => $('#brand-modal').close());
+$('#more-button').addEventListener('click', () => toast('Use status, reason, brand, or search filters.'));
 
-reload().catch((error) => toast(error.message));
+Promise.all([loadHealthAndBrands(), reload()]).catch((error) => toast(error.message));

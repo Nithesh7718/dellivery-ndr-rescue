@@ -3,7 +3,8 @@ import { readFile } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { createConversation, handleCustomerMessage } from './src/agent.mjs';
+import { createConversation, handleCustomerMessage, triggerVoiceCall } from './src/agent.mjs';
+import { BrandConfigStore } from './src/brand-config.mjs';
 import { safeLog } from './src/privacy.mjs';
 import { Store } from './src/store.mjs';
 import { TmsClient } from './src/tms-client.mjs';
@@ -13,6 +14,7 @@ const PUBLIC = resolve(ROOT, 'public');
 const PORT = Number(process.env.PORT || 3000);
 const EVAL_ENABLED = /^(1|true|yes)$/i.test(process.env.ENABLE_EVAL_ENDPOINTS || '');
 const store = new Store();
+const brandConfigs = new BrandConfigStore();
 const reminders = new Map();
 
 function clientFor(key = process.env.TMS_API_KEY) {
@@ -34,26 +36,30 @@ async function readJson(req) {
   catch { throw Object.assign(new Error('Request body must be valid JSON'), { status: 400 }); }
 }
 
-function timelineCallback(conversation) {
-  return (event) => store.record({ ...event, awb: conversation.awb });
-}
-
 function scheduleReminder(conversation) {
   if (reminders.has(conversation.id)) clearTimeout(reminders.get(conversation.id));
+  const delayMs = Number(process.env.REMINDER_DELAY_MS || 30 * 60 * 1000);
   const timer = setTimeout(async () => {
     reminders.delete(conversation.id);
     if (conversation.status !== 'active' || conversation.humanTakeover || conversation.messages.filter((m) => m.role === 'customer').length > 0) return;
-    const text = reminderText(conversation.language);
-    conversation.reminderSent = true;
-    conversation.messages.push({ role: 'agent', text, at: new Date().toISOString() });
-    conversation.updatedAt = new Date().toISOString();
-    store.record({
-      awb: conversation.awb,
-      conversationId: conversation.id,
-      type: 'reminder_sent',
-      text,
-    });
-  }, Number(process.env.REMINDER_DELAY_MS || 30 * 60 * 1000));
+    if (!conversation.reminderSent) {
+      const text = reminderText(conversation.language);
+      conversation.reminderSent = true;
+      conversation.messages.push({ role: 'agent', text, at: new Date().toISOString() });
+      conversation.updatedAt = new Date().toISOString();
+      store.record({
+        awb: conversation.awb,
+        conversationId: conversation.id,
+        type: 'reminder_sent',
+        text,
+      });
+      scheduleReminder(conversation);
+      return;
+    }
+    if (!conversation.voiceCallAttempted && conversation.brandConfig?.voiceFallbackEnabled !== false) {
+      triggerVoiceCall(conversation, { onEvent: (event) => store.record(event) });
+    }
+  }, delayMs);
   timer.unref?.();
   reminders.set(conversation.id, timer);
 }
@@ -71,15 +77,17 @@ async function startConversation(shipment, tmsClient) {
     || shipment.opt_out || shipment.opted_out_at || shipment.status === 'opted_out') {
     throw Object.assign(new Error('This customer has opted out of delivery messages'), { status: 409 });
   }
+  const brandConfig = brandConfigs.get(shipment.brand);
   const conversation = createConversation({
     id: randomUUID(),
     shipment,
     tmsClient,
+    brandConfig,
     onEvent: (event) => store.record(event),
   });
   store.addConversation(conversation);
   scheduleReminder(conversation);
-  safeLog('conversation_started', { reason: shipment.reason });
+  safeLog('conversation_started', { reason: shipment.reason_code || shipment.reason, brand: shipment.brand });
   return conversation;
 }
 
@@ -101,37 +109,94 @@ async function handleApi(req, res, url) {
   const evalRoute = path.startsWith('/api/eval/');
   if (evalRoute && !EVAL_ENABLED) return send(res, 404, { error: 'Not found' });
 
-  if (method === 'GET' && path === '/api/health') return send(res, 200, { status: 'ok', evalEnabled: EVAL_ENABLED });
+  if (method === 'GET' && path === '/api/health') {
+    return send(res, 200, {
+      status: 'ok',
+      evalEnabled: EVAL_ENABLED,
+      tmsConnected: Boolean(process.env.TMS_API_KEY),
+    });
+  }
+
+  if (method === 'GET' && path === '/api/brands') {
+    return send(res, 200, { brands: brandConfigs.list() });
+  }
+
+  const brandMatch = path.match(/^\/api\/brands\/([^/]+)$/);
+  if (method === 'PUT' && brandMatch) {
+    const brandName = decodeURIComponent(brandMatch[1]);
+    const body = await readJson(req);
+    const updated = brandConfigs.update(brandName, body);
+    return send(res, 200, { brand: updated });
+  }
+
+  const pincodeMatch = path.match(/^\/api\/pincodes\/(\d{4,6})$/);
+  if (method === 'GET' && pincodeMatch) {
+    const pincode = pincodeMatch[1];
+    const tms = clientFor();
+    const serviceable = tms
+      ? await tms.checkPincode(pincode)
+      : /^[1-8]\d{5}$/.test(pincode);
+    return send(res, 200, { pincode, valid: /^\d{6}$/.test(pincode), serviceable });
+  }
+
+  if (method === 'POST' && path === '/api/webhooks/tms') {
+    const body = await readJson(req);
+    const payload = body?.data || body?.shipment || body?.event || body;
+    if (!payload?.awb && !payload?.awb_number) return send(res, 400, { error: 'Webhook payload missing awb' });
+    const shipment = store.upsertShipment(normalizeShipment(payload));
+    return send(res, 202, { received: true, awb: shipment.awb });
+  }
+
   if (method === 'GET' && path === '/api/ndr') {
     const live = url.searchParams.get('live') === 'true';
     if (live) {
       const tms = clientFor();
       if (!tms) return send(res, 400, { error: 'Set TMS_API_KEY to sync the live TMS' });
-      const rows = await tms.listNdr({ status: url.searchParams.get('status') || 'open' });
-      for (const row of rows) store.upsertShipment(normalizeShipment(row));
+      const rows = await tms.listNdr({
+        status: url.searchParams.get('status') || 'open',
+        maxPages: Number(url.searchParams.get('max_pages') || 4),
+        onPage: (pageRows) => {
+          for (const row of pageRows) store.upsertShipment(normalizeShipment(row));
+        },
+      });
+      safeLog('tms_live_fetch', { count: rows.length });
     }
-    return send(res, 200, { shipments: store.listShipments({
-      status: url.searchParams.get('status') || 'all',
-      reason: url.searchParams.get('reason') || '',
-    }) });
+    return send(res, 200, {
+      shipments: store.listShipments({
+        status: url.searchParams.get('status') || 'all',
+        reason: url.searchParams.get('reason') || '',
+        brand: url.searchParams.get('brand') || '',
+      }),
+    });
   }
+
   if (method === 'POST' && path === '/api/ndr/sync') {
     const tms = clientFor();
     if (!tms) return send(res, 400, { error: 'Set TMS_API_KEY to sync the live TMS' });
-    const rows = await tms.listNdr({ status: 'open' });
-    for (const row of rows) store.upsertShipment(normalizeShipment(row));
+    const maxPages = url.searchParams.get('all') === 'true' ? 10000 : Number(url.searchParams.get('max_pages') || 4);
+    const rows = await tms.listNdr({
+      status: 'open',
+      maxPages,
+      onPage: (pageRows) => {
+        for (const row of pageRows) store.upsertShipment(normalizeShipment(row));
+      },
+    });
     return send(res, 200, { synced: rows.length });
   }
+
   if (method === 'GET' && path === '/api/metrics') return send(res, 200, store.metrics());
+
   if (method === 'POST' && path === '/api/conversations') {
     const body = await readJson(req);
     const shipment = store.getShipment(body.awb);
     if (!shipment) return send(res, 404, { error: 'Shipment not found' });
     if (store.conversationForAwb(shipment.awb)) return send(res, 409, { error: 'A conversation already exists for this shipment' });
     const tms = clientFor();
-    const latest = tms ? await tms.getShipment(shipment.awb) : null;
+    const latest = tms ? await tms.getShipment(shipment.awb).catch(() => null) : null;
     const details = latest?.shipment || latest?.data || latest;
-    const conversation = await startConversation({ ...shipment, ...(details || {}) }, tms);
+    const merged = normalizeShipment({ ...shipment, ...(details || {}), ndr_status: shipment.status });
+    store.upsertShipment(merged);
+    const conversation = await startConversation(merged, tms);
     return send(res, 201, { conversation_id: conversation.id, messages: conversation.messages.map(({ text }) => ({ text })) });
   }
 
@@ -142,9 +207,15 @@ async function handleApi(req, res, url) {
     const tms = clientFor(body.tms_api_key);
     const events = await tms.listNdr({ awb: body.awb });
     if (!events.length) return send(res, 404, { error: 'No NDR event found for this AWB' });
-    const latest = await tms.getShipment(body.awb);
+    const latest = await tms.getShipment(body.awb).catch(() => null);
     const details = latest?.shipment || latest?.data || latest;
-    const shipment = normalizeShipment({ ...events[0], ...(details || {}) });
+    const shipment = normalizeShipment({
+      ...events[0],
+      ...(details || {}),
+      ndr_status: events[0].status || 'open',
+      tms_status: details?.status,
+    });
+    store.upsertShipment(shipment);
     const conversation = await startConversation(shipment, tms);
     return send(res, 201, { conversation_id: conversation.id, messages: conversation.messages.map(({ text }) => ({ text })) });
   }
@@ -171,6 +242,14 @@ async function handleApi(req, res, url) {
     }
     const replies = await deliver(conversation, body.text);
     return send(res, 200, { messages: replies.map((text) => ({ text })) });
+  }
+
+  const voiceMatch = path.match(/^\/api\/conversations\/([^/]+)\/voice-call$/);
+  if (method === 'POST' && voiceMatch) {
+    const conversation = store.getConversation(voiceMatch[1]);
+    if (!conversation) return send(res, 404, { error: 'Conversation not found' });
+    const text = triggerVoiceCall(conversation, { onEvent: (event) => store.record(event) });
+    return send(res, 200, { voice_call_initiated: true, human_takeover: conversation.humanTakeover, text });
   }
 
   const conversationMatch = path.match(/^\/api\/conversations\/([^/]+)$/);
@@ -205,13 +284,19 @@ async function handleApi(req, res, url) {
 
 function normalizeShipment(input) {
   const shipment = input.shipment ? { ...input.shipment, ...input } : input;
+  const customer = shipment.customer && typeof shipment.customer === 'object' ? shipment.customer : {};
+  const address = shipment.address && typeof shipment.address === 'object' ? shipment.address : {};
   return {
     ...shipment,
     awb: shipment.awb || shipment.awb_number || shipment.tracking_number,
-    reason: shipment.reason || shipment.failure_reason || shipment.ndr_reason || shipment.exception_reason || 'Customer unavailable',
-    status: shipment.status || 'open',
+    reason_code: shipment.reason_code || '',
+    reason: shipment.reason || shipment.failure_reason || shipment.ndr_reason || shipment.exception_reason || shipment.reason_code || 'Customer unreachable',
+    status: shipment.ndr_status || (String(shipment.status).toUpperCase() === 'NDR' ? 'open' : shipment.status) || 'open',
     brand: shipment.brand || shipment.brand_name || 'Pilot brand',
-    language: shipment.language || shipment.preferred_language || '',
+    customer_name: shipment.customer_name || customer.name || 'Customer',
+    language: shipment.language || shipment.preferred_language || customer.preferred_language || '',
+    city: shipment.city || address.city || '',
+    pincode: shipment.pincode || address.pincode || '',
   };
 }
 
@@ -263,8 +348,13 @@ if (process.env.TMS_API_KEY && pollInterval > 0) {
     polling = true;
     try {
       const tms = clientFor();
-      const rows = await tms.listNdr({ status: 'open' });
-      for (const row of rows) store.upsertShipment(normalizeShipment(row));
+      await tms.listNdr({
+        status: 'open',
+        maxPages: Number(process.env.TMS_POLL_MAX_PAGES || 4),
+        onPage: (rows) => {
+          for (const row of rows) store.upsertShipment(normalizeShipment(row));
+        },
+      });
     } catch (error) {
       safeLog('tms_poll_failed', { status: error.status || 'network' });
     } finally {

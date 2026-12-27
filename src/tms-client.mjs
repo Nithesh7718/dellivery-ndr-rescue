@@ -101,7 +101,7 @@ export class TmsClient {
     throw lastError || new TmsError('TMS request failed after retries', { retryable: true });
   }
 
-  async listNdr({ status = 'open', awb, perPage = 50 } = {}) {
+  async listNdr({ status = 'open', awb, perPage = 50, maxPages = 10000, onPage } = {}) {
     if (awb) {
       const result = await this.request(`/v1/ndr?awb=${encodeURIComponent(awb)}`);
       if (Array.isArray(result)) return result.slice(0, 1);
@@ -115,12 +115,17 @@ export class TmsClient {
       throw new TmsError('TMS NDR response did not contain an event');
     }
     const all = [];
-    for (let page = 1; page <= 10000; page += 1) {
+    for (let page = 1; page <= maxPages; page += 1) {
       const result = await this.request(
         `/v1/ndr?status=${encodeURIComponent(status)}&page=${page}&per_page=${perPage}`,
       );
       const rows = unwrapList(result);
       all.push(...rows);
+      if (onPage) await onPage(rows, page, result);
+      if (result && Object.hasOwn(result, 'next_page')) {
+        if (result.next_page == null) break;
+        continue;
+      }
       const totalPages = result?.total_pages ?? result?.pagination?.total_pages;
       if (totalPages != null ? page >= Number(totalPages) : rows.length < perPage) break;
     }
@@ -134,10 +139,18 @@ export class TmsClient {
   async checkPincode(pincode) {
     if (!/^\d{6}$/.test(String(pincode))) return false;
     const result = await this.request(`/v1/pincodes/${encodeURIComponent(pincode)}`);
+    if (result?.valid === false) return false;
     const value = result?.serviceable ?? result?.is_serviceable ?? result?.deliverable
       ?? result?.data?.serviceable ?? result?.data?.is_serviceable;
     if (typeof value !== 'boolean') throw new TmsError('Pincode response did not include serviceability');
     return value;
+  }
+
+  async registerWebhook(url) {
+    return this.request('/v1/webhooks', {
+      method: 'POST',
+      body: { url },
+    });
   }
 
   async write(awb, action, payload = {}) {

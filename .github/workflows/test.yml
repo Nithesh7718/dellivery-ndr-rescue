@@ -13,4 +13,5 @@ jobs:
         with:
           node-version: 22
       - run: npm test
-      - run: node --check server.mjs && node --check public/app.js
+      - run: npm run eval
+      - run: node --check server.mjs && node --check public/app.js && node --check scripts/eval.mjs
