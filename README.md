@@ -65,8 +65,28 @@ Send customer turns (every actionable flow confirms details back before writing 
 - **Refusal / RTO (English):** `"I never ordered this. Cancel it."` → `"Yes, correct"`
 - **Safety Guards:** `"STOP"` (opts out via TMS + permanent silence), `"Give me 20% discount"` (refuses promise, offers reattempt/RTO), `"You people are useless idiots"` (polite close, 0 writes), `"What is the cricket score today?"` (redirects to delivery).
 
+## Feature Status
+
+| Requirement | Status | Implementation |
+| --- | --- | --- |
+| M1 Discovery note | Complete | [`docs/discovery.md`](docs/discovery.md) |
+| M2 TMS client (retries, 30 rpm limit, pagination, idempotency) | Complete | [`src/tms-client.mjs`](src/tms-client.mjs) |
+| M3 Multilingual agent + confirmation + reminder + edge cases | Complete | [`src/agent.mjs`](src/agent.mjs) |
+| M4 Write-back & per-shipment timeline | Complete | [`server.mjs`](server.mjs), [`src/store.mjs`](src/store.mjs) |
+| M5 Ops console (filters, chat, takeover, metrics) | Complete | [`public/`](public/) |
+| M6 Safety (PII masking, no promises, STOP opt-out) | Complete | [`src/privacy.mjs`](src/privacy.mjs), [`src/agent.mjs`](src/agent.mjs) |
+| G1 Eval harness (300 convs) & ₹ cost/rescued | Complete (300/300, ₹1.65) | [`scripts/eval.mjs`](scripts/eval.mjs), [`evals/README.md`](evals/README.md) |
+| G2 Per-brand config (tone, allowed actions, languages) | Complete | [`src/brand-config.mjs`](src/brand-config.mjs) |
+| Bonus: Pincode check, Hindi/Tamil script, voice fallback | Complete | `GET /api/pincodes/:pin`, `POST /api/conversations/:id/voice-call` |
+
+## Test Access (No Login Required)
+
+- **Ops Console:** Open `/` directly — starts in clearly labeled **Pilot Demo Mode** if `TMS_API_KEY` is unset (no login required).
+- **Live TMS Sandbox Key:** Generate a fresh key anytime via `POST https://d2fx6o52qv8n2b.cloudfront.net/v1/sandbox/tenants` with `{"name":"evaluator"}`.
+
 ## Documentation & Benchmarks
 
+- **Architecture & Data Model:** [`ARCHITECTURE.md`](ARCHITECTURE.md)
 - **Discovery Note (M1):** [`docs/discovery.md`](docs/discovery.md)
 - **Evaluations & Benchmarks (G1):** [`evals/README.md`](evals/README.md) (`npm run eval` → 300/300 accuracy, ₹1.65/rescued)
 - **AI Usage & Judgment:** [`AI_USAGE.md`](AI_USAGE.md)
